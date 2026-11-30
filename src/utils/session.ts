@@ -73,12 +73,31 @@ export function clearAdminSession(): void {
  */
 export function getStoredAuthUser(): StoredUser | null {
   if (typeof localStorage === 'undefined') return null;
+
+  let authParsed: StoredUser | null = null;
+  try {
+    const authRaw = localStorage.getItem(CLAVE_AUTH_USER);
+    if (authRaw) {
+      const parsed = JSON.parse(authRaw);
+      if (parsed?.id || parsed?.email) {
+        authParsed = parsed;
+      }
+    }
+  } catch {}
+
   try {
     const adminToken = localStorage.getItem(CLAVE_ADMIN_TOKEN);
     const adminRaw = localStorage.getItem(CLAVE_ADMIN_USER);
     if (adminToken && adminRaw) {
       const parsed = JSON.parse(adminRaw);
       if (parsed?.id || parsed?.name) {
+        if (authParsed && authParsed.id && parsed.id && authParsed.id === parsed.id) {
+          return {
+            ...authParsed,
+            ...parsed,
+            role: parsed.role || 'ADMIN',
+          };
+        }
         return {
           ...parsed,
           role: parsed.role || 'ADMIN',
@@ -87,17 +106,7 @@ export function getStoredAuthUser(): StoredUser | null {
     }
   } catch {}
 
-  try {
-    const authRaw = localStorage.getItem(CLAVE_AUTH_USER);
-    if (authRaw) {
-      const parsed = JSON.parse(authRaw);
-      if (parsed?.id || parsed?.email) {
-        return parsed;
-      }
-    }
-  } catch {}
-
-  return null;
+  return authParsed;
 }
 
 export type StoredAuthUser = StoredUser;
@@ -135,6 +144,8 @@ export function clearStoredAuthUser(): void {
     localStorage.removeItem(CLAVE_AUTH_USER);
     localStorage.removeItem(CLAVE_ADMIN_USER);
     localStorage.removeItem(CLAVE_ADMIN_TOKEN);
+    localStorage.removeItem('rd-entidad');
+    localStorage.removeItem('rd-verificacion');
   } catch {}
   if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
     try {

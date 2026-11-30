@@ -15,7 +15,7 @@ import { RUTAS, RUTAS_SHELL, TIPOS_DOC } from '../../mocks/cuentasMock';
 import { CANALES } from '../../mocks/perfilMock';
 import type { CanalAviso, Persona, PestanaPerfil, Sesion } from '../../types/perfil';
 import type { DatosOrg, Invitado } from '../../types/panel';
-import { entidadActual, formatearRol, formatearTipoDocumento, guardarVerificacion, nombrePanel, guardarEntidad } from '../../utils/cuenta';
+import { entidadActual, formatearRol, formatearTipoDocumento, guardarVerificacion, nombrePanel, guardarEntidad, resolverTipoCuenta } from '../../utils/cuenta';
 import { formatearTipoEntidad } from '../../utils/directorio';
 import { modulosGuardados, pendientesCuenta } from '../../utils/panel';
 import { iniciales } from '../../utils/publicaciones';
@@ -127,7 +127,7 @@ const Perfil: React.FC<{ authUser?: any }> = ({ authUser }) => {
         if (user) {
           setDbUserId(user.id);
           const profile = await fetchUserProfile(user.id);
-          const org = await fetchOrganizationByUserId(user.id);
+          const org = await fetchOrganizationByUserId(user.id, user.email);
 
           const fullName = profile?.full_name ||
             (profile?.first_name ? `${profile.first_name} ${profile.last_name || ''}`.trim() : null) ||
@@ -136,13 +136,17 @@ const Perfil: React.FC<{ authUser?: any }> = ({ authUser }) => {
             user.email ||
             'Usuario';
 
-          const rawType = (profile?.profile_type || profile?.role || user.user_metadata?.profile_type || user.user_metadata?.role || 'voluntario').toLowerCase();
-          let tipoPerfil: 'organizacion' | 'lider' | 'voluntario' = 'voluntario';
-          if (rawType.includes('lider') || rawType.includes('comunidad') || rawType.includes('junta')) {
-            tipoPerfil = 'lider';
-          } else if (rawType.includes('organizacion') || rawType.includes('profesional') || rawType.includes('ong') || org) {
-            tipoPerfil = 'organizacion';
-          }
+          const tipoCuentaResuelto = resolverTipoCuenta({
+            profile,
+            org,
+            userMetadata: user.user_metadata,
+          });
+          const tipoPerfil: 'organizacion' | 'lider' | 'voluntario' =
+            tipoCuentaResuelto === 'liderazgo'
+              ? 'lider'
+              : tipoCuentaResuelto === 'organizacion'
+                ? 'organizacion'
+                : 'voluntario';
 
           const cargoDefault = tipoPerfil === 'organizacion' 
             ? 'Representante de Organización' 
@@ -222,20 +226,31 @@ const Perfil: React.FC<{ authUser?: any }> = ({ authUser }) => {
               directorioDesde: org.created_at ? new Date(org.created_at).toLocaleDateString('es-CO', { month: 'long', year: 'numeric' }) : 'recientemente',
               canalesRevisados: true,
             });
-          } else if (profile?.organization_name || user.user_metadata?.org_name) {
-            const orgName = profile?.organization_name || user.user_metadata?.org_name;
+          } else if (
+            profile?.organization_name ||
+            profile?.moderator_community_collective ||
+            user.user_metadata?.org_name ||
+            tipoPerfil === 'lider' ||
+            tipoPerfil === 'organizacion'
+          ) {
+            const orgName =
+              profile?.organization_name ||
+              profile?.moderator_community_collective ||
+              user.user_metadata?.org_name ||
+              profile?.full_name ||
+              (tipoPerfil === 'lider' ? 'Mi comunidad' : 'Mi organización');
             setHasOrg(true);
             setOrgData({
               nombre: orgName,
-              tipo: tipoPerfil === 'lider' ? 'Comunidad' : 'Organización',
-              nit: 'No especificado',
-              dir: `${ciudad}, ${departamento}`,
+              tipo: tipoPerfil === 'lider' ? (profile?.community_type || 'Comunidad') : 'Organización',
+              nit: profile?.document_number || 'No especificado',
+              dir: [ciudad, departamento].filter(Boolean).join(', ') || 'No especificada',
               contacto: { tel, wa: true, correo },
               enlace: 'No especificado',
               web: 'No especificado',
-              verificacion: 'sin',
+              verificacion: profile?.is_verified ? 'verificada' : 'sin',
               directorio: true,
-              directorioDesde: 'recientemente',
+              directorioDesde: desde,
               canalesRevisados: true,
             });
           } else {

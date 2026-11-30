@@ -12,6 +12,7 @@ import type { DocumentoVerificacion } from '../types/panel';
 import { formatearTipoEntidad } from '../utils/directorio';
 import { buscarCiudadCoincidente } from '../utils/lugares';
 import { getPanelAccessRole } from '../utils/session';
+import { resolverTipoCuenta } from '../utils/cuenta';
 
 export interface AdminReport {
   id: string;
@@ -1330,14 +1331,7 @@ export async function fetchAdminOrganizationsList(): Promise<AdminOrganization[]
 
     const result: AdminOrganization[] = (orgs || []).map((o: any) => {
       const p = profileMap.get(o.user_id);
-      const orgType = (o.organization_type || '').toLowerCase();
-      const isComunidad =
-        orgType.includes('junta') ||
-        orgType.includes('comun') ||
-        orgType.includes('albergue') ||
-        orgType.includes('colectivo') ||
-        p?.profile_type === 'liderazgo' ||
-        Boolean(p?.community_type);
+      const isComunidad = resolverTipoCuenta({ profile: p, org: o }) === 'liderazgo';
 
       return {
         id: o.id,

@@ -4,7 +4,7 @@ import { supabase } from '../../../lib/supabaseClient';
 import { signInWithGoogle, fetchUserProfile, fetchOrganizationByUserId } from '../../../lib/supabaseService';
 import { useTranslation } from '../../../i18n/LanguageContext';
 import { clearAdminSession, getPanelAccessRole, saveStoredAuthUser, EVENTO_AUTH_CHANGED } from '../../../utils/session';
-import { guardarEntidad } from '../../../utils/cuenta';
+import { guardarEntidad, resolverTipoCuenta, perfilCuentaDesdeTipo } from '../../../utils/cuenta';
 
 interface LoginModalProps {
   isOpen?: boolean;
@@ -142,14 +142,18 @@ export const LoginModal: React.FC<LoginModalProps> = ({
           clearAdminSession();
         }
 
-        const orgType = (orgData?.organization_type || '').toLowerCase();
-        const profType = (profile?.profile_type || data.user.user_metadata?.profile_type || '').toLowerCase();
-        const isCom = orgType.includes('comun') || orgType.includes('junta') || profType.includes('lider') || profType.includes('comun');
-        const profileType = orgData
-          ? (isCom ? 'liderazgo' : 'organizacion')
-          : (profile?.profile_type || data.user.user_metadata?.profile_type || 'persona');
+        const profileType = resolverTipoCuenta({
+          profile,
+          org: orgData,
+          userMetadata: data.user.user_metadata,
+        });
 
-        const resolvedOrgName = orgData?.org_name || orgData?.name || profile?.organization || data.user.user_metadata?.org_name;
+        const resolvedOrgName =
+          orgData?.org_name ||
+          orgData?.name ||
+          profile?.moderator_community_collective ||
+          profile?.organization ||
+          data.user.user_metadata?.org_name;
 
         const userObj = {
           id: data.user.id,
@@ -165,11 +169,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({
 
         saveStoredAuthUser(userObj);
         window.dispatchEvent(new CustomEvent(EVENTO_AUTH_CHANGED, { detail: userObj }));
-        if (profileType === 'organizacion' || profileType === 'liderazgo') {
-          guardarEntidad(profileType);
-        } else {
-          guardarEntidad('individual');
-        }
+        guardarEntidad(perfilCuentaDesdeTipo(profileType));
 
         setSuccessMessage(t('authLoginSuccess'));
 

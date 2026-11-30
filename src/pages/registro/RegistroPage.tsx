@@ -28,7 +28,7 @@ import { Segmented } from '../../components/ui/Segmented';
 import { Success } from '../../components/ui/Success';
 import { DEPTOS, PERFILES, RUTAS, TIPOS_COM, TIPOS_DOC, TIPOS_ORG, estadoInicial } from '../../mocks/cuentasMock';
 import { Turnstile } from '../../components/Turnstile';
-import { guardarEntidad } from '../../utils/cuenta';
+import { guardarEntidad, resolverTipoCuenta, perfilCuentaDesdeTipo } from '../../utils/cuenta';
 import type { EstadoRegistro, IconoCuenta, ModoRegistro, PerfilCuenta } from '../../types/cuenta';
 import { camino, esCorreo, listo, loginListo, pasoActual, validar, type Contrasenas, type Regla } from './pasos';
 import { RegistroCarrusel } from './RegistroCarrusel';
@@ -346,14 +346,18 @@ export const RegistroPage: React.FC<RegistroPageProps> = ({
         console.warn('Error fetching organization on login:', err);
       }
 
-      const orgType = (orgData?.organization_type || '').toLowerCase();
-      const profType = (profile?.profile_type || authData.user.user_metadata?.profile_type || '').toLowerCase();
-      const isCom = orgType.includes('comun') || orgType.includes('junta') || profType.includes('lider') || profType.includes('comun');
-      const profileType = orgData
-        ? (isCom ? 'liderazgo' : 'organizacion')
-        : (profile?.profile_type || authData.user.user_metadata?.profile_type || 'persona');
+      const profileType = resolverTipoCuenta({
+        profile,
+        org: orgData,
+        userMetadata: authData.user.user_metadata,
+      });
 
-      const resolvedOrgName = orgData?.org_name || orgData?.name || profile?.organization || authData.user.user_metadata?.org_name;
+      const resolvedOrgName =
+        orgData?.org_name ||
+        orgData?.name ||
+        profile?.moderator_community_collective ||
+        profile?.organization ||
+        authData.user.user_metadata?.org_name;
 
       const userObj = {
         id: authData.user.id,
@@ -388,11 +392,7 @@ export const RegistroPage: React.FC<RegistroPageProps> = ({
 
       saveStoredAuthUser(userObj);
       window.dispatchEvent(new CustomEvent('ahf_auth_changed', { detail: userObj }));
-      if (profileType === 'organizacion' || profileType === 'liderazgo') {
-        guardarEntidad(profileType);
-      } else {
-        guardarEntidad('individual');
-      }
+      guardarEntidad(perfilCuentaDesdeTipo(profileType));
 
       if (isModal) {
         onExito?.(userObj);
@@ -504,7 +504,7 @@ export const RegistroPage: React.FC<RegistroPageProps> = ({
           phone: e.org.contacto.tel,
           whatsapp: e.org.contacto.mismoWa ? e.org.contacto.tel : e.org.contacto.wa,
           profile_type: 'organizacion',
-          role: 'voluntario',
+          role: 'entidad_profesional',
           org_name: e.org.nombre.trim(),
           organization_type: e.org.tipo || 'ONG',
           org_website: e.org.web.trim() || undefined,

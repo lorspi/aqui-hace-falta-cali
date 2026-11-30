@@ -30,9 +30,9 @@ import { chipsDe, cuantosAplicados, filtrosVacios, ordenar, pasa, pasaResto, vac
 import { escribirUrl, paramsActuales, paramsDeRadar, radarDeParams } from '../../utils/enlace';
 import { buscarCiudadCoincidente, ciudadDeUbicacion } from '../../utils/lugares';
 import { getCityCoordinates } from '../../data/colombiaCities';
-import { nombrePanel, guardarEntidad } from '../../utils/cuenta';
+import { nombrePanel, guardarEntidad, resolverTipoCuenta, perfilCuentaDesdeTipo } from '../../utils/cuenta';
 import { modulosGuardados, pendientesCuenta } from '../../utils/panel';
-import { fetchUserAvisos, fetchOrganizationByUserId } from '../../lib/supabaseService';
+import { fetchUserAvisos, fetchOrganizationByUserId, fetchUserProfile } from '../../lib/supabaseService';
 import { Anillo } from '../../components/ui/Recursos';
 import { actorPublicacion, distanciaKm, distanciaTexto, estadoPublicacion, estadoRecurso, iniciales, restante, tituloPublicacion } from '../../utils/publicaciones';
 import { MapaRadar } from './MapaRadar';
@@ -496,49 +496,91 @@ const Radar: React.FC<RadarProps> = ({
 
   const usuarioEfectivo = useMemo(() => {
     if (authUser === null) return null;
-    const stored = getStoredAuthUser();
-    const base = authUser !== undefined ? authUser : (localAuth ?? stored);
+    const rawStored = getStoredAuthUser();
+    const base = authUser !== undefined ? authUser : (localAuth ?? rawStored);
     if (!base) return null;
 
-    const resolvedOrg = base.org_name || base.organization || localAuth?.org_name || localAuth?.organization || stored?.org_name || stored?.organization;
+    const baseId = authUser?.id || localAuth?.id || base.id;
+    const stored = rawStored && (!baseId || !rawStored.id || rawStored.id === baseId) ? rawStored : null;
+    const matchingLocal = localAuth && (!baseId || !localAuth.id || localAuth.id === baseId) ? localAuth : null;
+
+    const resolvedOrg =
+      matchingLocal?.org_name ||
+      matchingLocal?.organization ||
+      base.org_name ||
+      base.organization ||
+      stored?.org_name ||
+      stored?.organization;
     const resolvedType =
-      (base.profile_type === 'organizacion' || localAuth?.profile_type === 'organizacion' || stored?.profile_type === 'organizacion')
-        ? 'organizacion'
-        : (base.profile_type === 'liderazgo' || localAuth?.profile_type === 'liderazgo' || stored?.profile_type === 'liderazgo')
-          ? 'liderazgo'
-          : (base.profile_type || localAuth?.profile_type || stored?.profile_type);
+      matchingLocal?.profile_type ||
+      base.profile_type ||
+      stored?.profile_type;
 
     return {
       ...base,
+      ...(stored || {}),
+      ...(matchingLocal || {}),
+      id: baseId,
       org_name: resolvedOrg,
       organization: resolvedOrg,
       profile_type: resolvedType,
+      role: matchingLocal?.role || base.role || stored?.role,
+      moderation_status: matchingLocal?.moderation_status ?? base.moderation_status ?? stored?.moderation_status,
     };
   }, [authUser, localAuth]);
 
   useEffect(() => {
     if (!usuarioEfectivo?.id) return;
-    if (!usuarioEfectivo.org_name || usuarioEfectivo.profile_type !== 'organizacion') {
-      fetchOrganizationByUserId(usuarioEfectivo.id, usuarioEfectivo.email).then((dbOrg) => {
-        if (dbOrg) {
-          const org = Array.isArray(dbOrg) ? dbOrg[0] : dbOrg;
-          const orgType = (org?.organization_type || '').toLowerCase();
-          const isCom = orgType.includes('comun') || orgType.includes('junta');
-          const resolvedProfileType = isCom ? 'liderazgo' : 'organizacion';
-          const resolvedOrgName = org?.org_name || org?.name;
+    let activo = true;
+    Promise.all([
+      fetchUserProfile(usuarioEfectivo.id),
+      fetchOrganizationByUserId(usuarioEfectivo.id, usuarioEfectivo.email),
+    ])
+      .then(([profile, dbOrg]) => {
+        if (!activo) return;
+        const org = Array.isArray(dbOrg) ? dbOrg[0] : dbOrg;
+        if (!profile && !org) return;
+
+        const resolvedProfileType = resolverTipoCuenta({
+          profile,
+          org,
+          userMetadata: usuarioEfectivo.user_metadata,
+        });
+        const resolvedOrgName =
+          org?.org_name ||
+          org?.name ||
+          profile?.moderator_community_collective ||
+          usuarioEfectivo.org_name;
+        const resolvedRole = profile?.role || usuarioEfectivo.role;
+        const resolvedModStatus = profile?.moderation_status ?? usuarioEfectivo.moderation_status;
+
+        guardarEntidad(perfilCuentaDesdeTipo(resolvedProfileType));
+
+        const changed =
+          usuarioEfectivo.profile_type !== resolvedProfileType ||
+          usuarioEfectivo.org_name !== resolvedOrgName ||
+          usuarioEfectivo.role !== resolvedRole ||
+          usuarioEfectivo.moderation_status !== resolvedModStatus;
+
+        if (changed) {
           const updated = {
             ...usuarioEfectivo,
+            name: profile?.full_name || usuarioEfectivo.name,
+            role: resolvedRole,
+            moderation_status: resolvedModStatus,
             org_name: resolvedOrgName,
             organization: resolvedOrgName,
             profile_type: resolvedProfileType,
           };
           setLocalAuth(updated);
           saveStoredAuthUser(updated);
-          guardarEntidad(resolvedProfileType);
           window.dispatchEvent(new CustomEvent(EVENTO_AUTH_CHANGED, { detail: updated }));
         }
-      }).catch(console.warn);
-    }
+      })
+      .catch(console.warn);
+    return () => {
+      activo = false;
+    };
   }, [usuarioEfectivo?.id]);
 
   const handleLogout = async () => {

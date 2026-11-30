@@ -6,7 +6,7 @@ import { LanguageSelector } from '../LanguageSelector';
 import { useTranslation } from '../../i18n/LanguageContext';
 import { supabase } from '../../lib/supabaseClient';
 import { fetchOrganizationByUserId } from '../../lib/supabaseService';
-import { entidadActual, formatearRol, guardarEntidad } from '../../utils/cuenta';
+import { entidadActual, formatearRol, guardarEntidad, resolverTipoCuenta, perfilCuentaDesdeTipo } from '../../utils/cuenta';
 import { clearAdminSession, clearStoredAuthUser, getPanelAccessRole, getStoredAuthUser, saveStoredAuthUser, EVENTO_AUTH_CHANGED } from '../../utils/session';
 
 /**
@@ -116,12 +116,12 @@ export const Shell: React.FC<ShellProps> = ({ seccion, panelNombre, cuenta, auth
         const { data: authData } = await supabase.auth.getUser();
         const user = authData?.user;
         if (user && isMounted) {
-          // Consultar perfil en DB para obtener el rol y estado de moderación reales
+          // Consultar perfil en DB para obtener el rol, tipo de perfil y estado de moderación reales
           let profileData: any = null;
           try {
             const { data: p } = await supabase
               .from('profiles')
-              .select('id, role, full_name, moderation_status')
+              .select('id, role, full_name, moderation_status, profile_type, community_type, moderator_community_collective')
               .eq('id', user.id)
               .maybeSingle();
             profileData = p;
@@ -139,23 +139,28 @@ export const Shell: React.FC<ShellProps> = ({ seccion, panelNombre, cuenta, auth
           } catch {}
 
           if (isMounted) {
+            const resolvedProfileType = resolverTipoCuenta({
+              profile: profileData,
+              org: orgData,
+              userMetadata: user.user_metadata,
+            });
             setHasOrg(Boolean(orgData));
+            setDbProfileType(resolvedProfileType === 'liderazgo' ? 'comunidad' : resolvedProfileType);
 
             const panelRole = getPanelAccessRole(profileData);
             setVerifiedPanelRole(panelRole);
 
-            const orgType = (orgData?.organization_type || '').toLowerCase();
-            const profType = (activeUser?.profile_type || user.user_metadata?.profile_type || user.user_metadata?.profileType || '').toLowerCase();
-            const isCom = orgType.includes('comun') || orgType.includes('junta') || profType.includes('lider') || profType.includes('comun');
-            const resolvedProfileType = orgData
-              ? (isCom ? 'liderazgo' : 'organizacion')
-              : (activeUser?.profile_type || user.user_metadata?.profile_type || user.user_metadata?.profileType || 'persona');
-
-            const resolvedOrgName = orgData?.org_name || orgData?.name || activeUser?.org_name || activeUser?.organization || user.user_metadata?.org_name || user.user_metadata?.organization;
+            const resolvedOrgName =
+              orgData?.org_name ||
+              orgData?.name ||
+              profileData?.moderator_community_collective ||
+              user.user_metadata?.org_name ||
+              user.user_metadata?.organization ||
+              undefined;
 
             const fullUser = {
               ...user,
-              name: profileData?.full_name || activeUser?.name || user.user_metadata?.full_name || user.user_metadata?.name || user.email?.split('@')[0],
+              name: profileData?.full_name || user.user_metadata?.full_name || user.user_metadata?.name || user.email?.split('@')[0],
               role: profileData?.role || user.user_metadata?.role || user.role,
               moderation_status: profileData?.moderation_status,
               profile_type: resolvedProfileType,
@@ -187,9 +192,7 @@ export const Shell: React.FC<ShellProps> = ({ seccion, panelNombre, cuenta, auth
 
             setSessionUser(fullUser);
             saveStoredAuthUser(fullUser);
-            if (resolvedProfileType === 'organizacion' || resolvedProfileType === 'liderazgo') {
-              guardarEntidad(resolvedProfileType);
-            }
+            guardarEntidad(perfilCuentaDesdeTipo(resolvedProfileType));
             window.dispatchEvent(new CustomEvent(EVENTO_AUTH_CHANGED, { detail: fullUser }));
           }
           return;
@@ -227,38 +230,49 @@ export const Shell: React.FC<ShellProps> = ({ seccion, panelNombre, cuenta, auth
     if (authUser === null) {
       return null;
     }
-    const stored = getStoredAuthUser();
-    const base = authUser !== undefined ? authUser : (sessionUser || stored);
+    const rawStored = getStoredAuthUser();
+    const base = authUser !== undefined ? authUser : (sessionUser || rawStored);
     if (!base) {
       return null;
     }
+    const baseId = authUser?.id || sessionUser?.id || base.id;
+    const stored = rawStored && (!baseId || !rawStored.id || rawStored.id === baseId) ? rawStored : null;
+    const matchingSession = sessionUser && (!baseId || !sessionUser.id || sessionUser.id === baseId) ? sessionUser : null;
+
     const resolvedProfileType =
-      (authUser?.profile_type === 'organizacion' || sessionUser?.profile_type === 'organizacion' || base.profile_type === 'organizacion' || stored?.profile_type === 'organizacion')
-        ? 'organizacion'
-        : (authUser?.profile_type === 'liderazgo' || sessionUser?.profile_type === 'liderazgo' || base.profile_type === 'liderazgo' || stored?.profile_type === 'liderazgo')
-          ? 'liderazgo'
-          : (authUser?.profile_type || sessionUser?.profile_type || base.profile_type || stored?.profile_type);
+      matchingSession?.profile_type ||
+      authUser?.profile_type ||
+      base.profile_type ||
+      stored?.profile_type;
 
     const resolvedOrg =
-      authUser?.org_name || sessionUser?.org_name || base.org_name || base.organization || stored?.org_name || stored?.organization;
+      matchingSession?.org_name ||
+      matchingSession?.organization ||
+      authUser?.org_name ||
+      authUser?.organization ||
+      base.org_name ||
+      base.organization ||
+      stored?.org_name ||
+      stored?.organization;
 
     return {
       ...base,
       ...(stored || {}),
-      ...(sessionUser || {}),
       ...(authUser || {}),
-      id: authUser?.id || sessionUser?.id || base.id,
+      ...(matchingSession || {}),
+      id: baseId,
       user_metadata: {
         ...(base.user_metadata || {}),
         ...(stored?.user_metadata || {}),
-        ...(sessionUser?.user_metadata || {}),
         ...(authUser?.user_metadata || {}),
+        ...(matchingSession?.user_metadata || {}),
       },
-      role: authUser?.role || sessionUser?.role || base.role,
+      role: matchingSession?.role || authUser?.role || base.role,
+      moderation_status: matchingSession?.moderation_status ?? authUser?.moderation_status ?? base.moderation_status,
       profile_type: resolvedProfileType,
       org_name: resolvedOrg,
       organization: resolvedOrg,
-      name: authUser?.name || sessionUser?.name || base.name || base.full_name,
+      name: matchingSession?.name || authUser?.name || base.name || base.full_name,
     };
   }, [authUser, sessionUser]);
 
@@ -362,28 +376,20 @@ export const Shell: React.FC<ShellProps> = ({ seccion, panelNombre, cuenta, auth
       try {
         let [orgRes, profRes] = await Promise.all([
           fetchOrganizationByUserId(activeUser.id, activeUser.email),
-          supabase.from('profiles').select('role, profile_type').eq('id', activeUser.id).maybeSingle()
+          supabase.from('profiles').select('role, profile_type, community_type').eq('id', activeUser.id).maybeSingle()
         ]);
         if (Array.isArray(orgRes)) {
           orgRes = orgRes[0];
         }
         if (!isMounted) return;
         setHasOrg(Boolean(orgRes));
-        if (orgRes) {
-          const orgType = (orgRes.organization_type || '').toLowerCase();
-          const profType = (activeUser?.profile_type || '').toLowerCase();
-          const isCom = orgType.includes('comun') || orgType.includes('junta') || profType.includes('lider') || profType.includes('comun');
-          setDbProfileType(isCom ? 'comunidad' : 'organizacion');
-        } else if (profRes?.data) {
-          const pt = (profRes.data.profile_type || '').toLowerCase();
-          if (pt.includes('lider') || pt.includes('comun') || pt.includes('junta')) {
-            setDbProfileType('comunidad');
-          } else if (pt.includes('org') || pt.includes('entidad')) {
-            setDbProfileType('organizacion');
-          } else {
-            setDbProfileType('persona');
-          }
-        }
+        const resolved = resolverTipoCuenta({
+          profile: profRes?.data,
+          org: orgRes,
+          userMetadata: activeUser?.user_metadata,
+          fallbackProfileType: activeUser?.profile_type,
+        });
+        setDbProfileType(resolved === 'liderazgo' ? 'comunidad' : resolved);
       } catch {}
     }
     checkUserOrgAndProfile();
@@ -435,11 +441,12 @@ export const Shell: React.FC<ShellProps> = ({ seccion, panelNombre, cuenta, auth
     normProfileType === 'entidad_profesional' ||
     normUserRole === 'organizacion' ||
     normUserRole === 'entidad_profesional' ||
-    entidadStorage === 'organizacion'
+    (!estaLogueado && entidadStorage === 'organizacion')
   );
 
   // 2. ¿Es comunidad / líder comunitario?
   const esComunidad = Boolean(
+    dbProfileType === 'comunidad' ||
     normProfileType === 'comunidad' ||
     normProfileType === 'liderazgo' ||
     normProfileType === 'lider' ||

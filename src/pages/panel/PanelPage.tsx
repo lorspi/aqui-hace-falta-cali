@@ -23,12 +23,12 @@ import { coincidenciasDe, coincideItem, type CoincidenciaPublicacion } from '../
 import { CUENTA_SESION as CUENTA, RUTAS, RUTAS_SHELL } from '../../mocks/cuentasMock';
 import { DIAS_PARA_ARCHIVAR, DISPONIBILIDAD, ESTADO_RECIBIDA, ESTADO_SOLICITUD, PUERTAS, ROL_PLATAFORMA } from '../../mocks/panelMock';
 import type { Aviso } from '../../types/aviso';
-import type { ModulosCuenta } from '../../types/cuenta';
+import type { ModulosCuenta, PerfilCuenta } from '../../types/cuenta';
 import type { Foto } from '../../types/flujo';
 import type { Acta, DatosOrg, EntregaRecibida, Kpi, MiembroEquipo, OfrecimientoEnviado, Pendiente, PestanaPanel, RecursoOfrecido, RecursoPedido, RolPlataforma, Solicitud, SolicitudEnviada } from '../../types/panel';
 import type { FotoPublicada, Publicacion } from '../../types/publicacion';
 import { actasDe, activarModulo, archivarViejas, cantidadPorEstado, desactivarModulo, kpisDe, modulosGuardados, nuevas, pendientesCuenta, pendientesDe, pestanasDe, porConfirmar, quedan, recibidasPorConfirmar, resumenActas, textoCertificar, textoCierre } from '../../utils/panel';
-import { nombrePanel, guardarEntidad } from '../../utils/cuenta';
+import { entidadActual, nombrePanel, guardarEntidad, resolverTipoCuenta, perfilCuentaDesdeTipo } from '../../utils/cuenta';
 import { cifra, iniciales, tituloPublicacion, unidad } from '../../utils/publicaciones';
 import { Tabla } from '../../components/ui/Tabla';
 import { MenuAcciones } from '../../components/ui/MenuAcciones';
@@ -37,10 +37,10 @@ import { IconoWhatsApp } from '../../components/ui/IconoMarca';
 import { BotonFiltros, CampoBuscar, ChipAplicado, QuitarTodos, ZonaChips } from '../../components/ui/Consulta';
 import { HojaFiltrosEquipo } from './HojaFiltrosEquipo';
 import { supabase, dbNeedToNeed, dbOfferToOffer } from '../../lib/supabaseClient';
-import { fetchOrganizationByUserId, fetchOrganizationMembers, fetchOrgCommitments, createCommitment, updateCommitmentStatus, addOrganizationMember, updateOrganizationMember, removeOrganizationMember, fetchUserAvisos } from '../../lib/supabaseService';
+import { fetchUserProfile, fetchOrganizationByUserId, fetchOrganizationMembers, fetchOrgCommitments, createCommitment, updateCommitmentStatus, addOrganizationMember, updateOrganizationMember, removeOrganizationMember, fetchUserAvisos } from '../../lib/supabaseService';
 import { commitmentToSolicitud, commitmentToEntregaRecibida, commitmentToSolicitudEnviada, commitmentToOfrecimientoEnviado, needToPublicacion, offerToPublicacion } from '../../utils/supabaseMappers';
 import { uploadEvidencePhotos } from '../../utils/storageUpload';
-import { clearStoredAuthUser, getStoredAuthUser, saveStoredAuthUser, isUserLoggedIn, EVENTO_AUTH_CHANGED } from '../../utils/session';
+import { clearStoredAuthUser, getPanelAccessRole, getStoredAuthUser, saveStoredAuthUser, isUserLoggedIn, EVENTO_AUTH_CHANGED } from '../../utils/session';
 import { registrarCompromisoPublicacion } from '../../utils/compromisoHandler';
 import { avisoCompromiso, type Compromiso } from '../../utils/compromiso';
 import { useTranslation } from '../../i18n/LanguageContext';
@@ -558,9 +558,30 @@ const Panel: React.FC<{ authUser?: any }> = ({ authUser }) => {
   const [cajon, setCajon] = useState(false);
   const [pasosOcultos, setPasosOcultos] = useState(false);
   const [tab, setTab] = useState(() => (window.location.hash || '#resumen').slice(1));
+  const [tipoEntidadPanel, setTipoEntidadPanel] = useState<Exclude<PerfilCuenta, 'rapida'>>(() => {
+    if (typeof window !== 'undefined' && new URLSearchParams(window.location.search).has('entidad')) {
+      return entidadActual();
+    }
+    const u = usuarioEfectivo || getStoredAuthUser();
+    if (u) {
+      const resolved = resolverTipoCuenta({
+        profile: u,
+        userMetadata: u?.user_metadata,
+        fallbackProfileType: u?.profile_type,
+      });
+      if (resolved !== 'persona') {
+        return perfilCuentaDesdeTipo(resolved);
+      }
+    }
+    return entidadActual();
+  });
+  const tituloPanelActual = nombrePanel(tipoEntidadPanel);
 
   useEffect(() => {
-    document.title = `${nombrePanel()}, RaDAR de ayuda`;
+    document.title = `${tituloPanelActual}, RaDAR de ayuda`;
+  }, [tituloPanelActual]);
+
+  useEffect(() => {
     try {
       const gSol = localStorage.getItem('rd-panel-solicitudes');
       if (gSol) {
@@ -672,39 +693,109 @@ const Panel: React.FC<{ authUser?: any }> = ({ authUser }) => {
       const { data: authData } = await supabase.auth.getUser();
       const activeUser = authData?.user || usuarioEfectivo || getStoredAuthUser();
       if (activeUser?.id) {
-        let dbOrg = await fetchOrganizationByUserId(activeUser.id);
-        if (Array.isArray(dbOrg)) {
-          dbOrg = dbOrg[0];
+        const [dbProfile, rawOrg] = await Promise.all([
+          fetchUserProfile(activeUser.id),
+          fetchOrganizationByUserId(activeUser.id, activeUser.email),
+        ]);
+        let dbOrg = Array.isArray(rawOrg) ? rawOrg[0] : rawOrg;
+
+        const resolvedProfileType = resolverTipoCuenta({
+          profile: dbProfile,
+          org: dbOrg,
+          userMetadata: (activeUser as any)?.user_metadata,
+          fallbackProfileType: usuarioEfectivo?.profile_type,
+        });
+        const entidadPanel = perfilCuentaDesdeTipo(resolvedProfileType);
+        const panelRole = getPanelAccessRole(dbProfile);
+        const esEntidadValida = resolvedProfileType === 'liderazgo' || resolvedProfileType === 'organizacion';
+        const esStaffAprobado = Boolean(panelRole);
+        const searchParams = new URLSearchParams(window.location.search);
+        const esModoDemo = searchParams.has('modulos') || searchParams.has('entidad');
+
+        // Auto-sanación idempotente si es cuenta legítima de comunidad u organización sin fila en organizations
+        if (!dbOrg && esEntidadValida) {
+          const fallbackOrgName =
+            dbProfile?.moderator_community_collective ||
+            (activeUser as any)?.user_metadata?.org_name ||
+            dbProfile?.full_name ||
+            (resolvedProfileType === 'liderazgo' ? 'Mi comunidad' : 'Mi organización');
+          const fallbackOrgType =
+            dbProfile?.community_type ||
+            (activeUser as any)?.user_metadata?.organization_type ||
+            (resolvedProfileType === 'liderazgo' ? 'Barrio o comuna' : 'Organización u ONG');
+          const fallbackAddress = [dbProfile?.city, dbProfile?.department].filter(Boolean).join(', ') || null;
+          const fallbackPhone = dbProfile?.phone || dbProfile?.phone_number || null;
+
+          try {
+            const { data: healedOrg } = await supabase
+              .from('organizations')
+              .upsert(
+                {
+                  user_id: activeUser.id,
+                  org_name: fallbackOrgName,
+                  organization_type: fallbackOrgType,
+                  description: dbProfile?.moderator_motivation || null,
+                  address: fallbackAddress,
+                  document_type: resolvedProfileType === 'liderazgo' ? 'soporte' : (dbProfile?.document_type || 'nit'),
+                  document_number: dbProfile?.document_number || (resolvedProfileType === 'liderazgo' ? 'Comunidad' : null),
+                  contact_phone: fallbackPhone,
+                  contact_whatsapp: dbProfile?.whatsapp || fallbackPhone,
+                  contact_email: dbProfile?.email || activeUser.email || null,
+                },
+                { onConflict: 'user_id', ignoreDuplicates: true }
+              )
+              .select()
+              .maybeSingle();
+
+            if (healedOrg) {
+              dbOrg = healedOrg;
+            } else {
+              const retriedOrg = await fetchOrganizationByUserId(activeUser.id, activeUser.email);
+              dbOrg = Array.isArray(retriedOrg) ? retriedOrg[0] : retriedOrg;
+            }
+          } catch (healErr) {
+            console.warn('[PanelPage] No se pudo auto-sanar fila de organization:', healErr);
+          }
         }
+
         if (dbOrg) {
-          // Sincronizar en sesión si aún no estaba vinculado como organización
+          setTipoEntidadPanel(entidadPanel);
+          guardarEntidad(entidadPanel);
+
           const stored = getStoredAuthUser();
-          if (!stored?.org_name || stored?.profile_type !== 'organizacion') {
-            const orgType = (dbOrg.organization_type || '').toLowerCase();
-            const isCom = orgType.includes('comun') || orgType.includes('junta');
-            const resolvedProfileType = isCom ? 'liderazgo' : 'organizacion';
+          const storedCoincide = stored?.id === activeUser.id;
+          const nextRole = dbProfile?.role || (storedCoincide ? stored?.role : undefined);
+          const nextModStatus = dbProfile?.moderation_status ?? (storedCoincide ? stored?.moderation_status : undefined);
+          const needsSync =
+            !storedCoincide ||
+            stored?.org_name !== dbOrg.org_name ||
+            stored?.profile_type !== resolvedProfileType ||
+            (nextRole && stored?.role !== nextRole);
+
+          if (needsSync) {
             const updatedUser = {
-              ...(stored || {}),
+              ...(storedCoincide ? stored : {}),
               id: activeUser.id,
-              name: stored?.name || activeUser.email?.split('@')[0] || 'Usuario',
-              email: activeUser.email || stored?.email,
+              name: dbProfile?.full_name || (storedCoincide ? stored?.name : undefined) || activeUser.email?.split('@')[0] || 'Usuario',
+              email: activeUser.email || (storedCoincide ? stored?.email : undefined),
+              role: nextRole,
+              moderation_status: nextModStatus,
               org_name: dbOrg.org_name,
               organization: dbOrg.org_name,
               profile_type: resolvedProfileType,
             };
             saveStoredAuthUser(updatedUser);
-            guardarEntidad(resolvedProfileType);
             window.dispatchEvent(new CustomEvent(EVENTO_AUTH_CHANGED, { detail: updatedUser }));
           }
 
           setCurrentOrgId(dbOrg.id);
           setOrgData({
             nombre: dbOrg.org_name,
-            tipo: dbOrg.organization_type || 'Organización',
-            nit: dbOrg.document_number || 'NIT no especificado',
+            tipo: dbOrg.organization_type || (resolvedProfileType === 'liderazgo' ? 'Comunidad' : 'Organización'),
+            nit: dbOrg.document_number || (resolvedProfileType === 'liderazgo' ? 'Comunidad' : 'NIT no especificado'),
             dir: dbOrg.address || 'Dirección no especificada',
             contacto: {
-              tel: dbOrg.contact_phone || activeUser.email || '',
+              tel: dbOrg.contact_phone || dbProfile?.phone || activeUser.email || '',
               wa: Boolean(dbOrg.contact_whatsapp),
               correo: dbOrg.contact_email || activeUser.email || '',
             },
@@ -744,16 +835,54 @@ const Panel: React.FC<{ authUser?: any }> = ({ authUser }) => {
               return [...mappedEquipo, ...preserved];
             });
           }
-        } else {
-          // Si el usuario autenticado no tiene organización ni es admin de plataforma ni comunidad, redirigir a Mi actividad
-          const isAdmin = typeof window !== 'undefined' && (localStorage.getItem('ahf_admin_token') || localStorage.getItem('ahf_admin_user'));
-          const searchParams = new URLSearchParams(window.location.search);
-          const esModoDemo = searchParams.has('modulos') || searchParams.has('entidad');
-          if (!isAdmin && !esModoDemo) {
-            window.history.replaceState(null, '', '/mi-actividad');
-            window.dispatchEvent(new PopStateEvent('popstate'));
-            return;
-          }
+        } else if (esEntidadValida) {
+          // Cuenta legítima de comunidad/organización si falló el upsert de red: mantener panel con datos del perfil
+          setTipoEntidadPanel(entidadPanel);
+          guardarEntidad(entidadPanel);
+
+          const nombreEntidad =
+            dbProfile?.moderator_community_collective ||
+            (activeUser as any)?.user_metadata?.org_name ||
+            dbProfile?.full_name ||
+            (resolvedProfileType === 'liderazgo' ? 'Mi comunidad' : 'Mi organización');
+          const stored = getStoredAuthUser();
+          const storedCoincide = stored?.id === activeUser.id;
+          const updatedUser = {
+            ...(storedCoincide ? stored : {}),
+            id: activeUser.id,
+            name: dbProfile?.full_name || (storedCoincide ? stored?.name : undefined) || activeUser.email?.split('@')[0] || 'Usuario',
+            email: activeUser.email || (storedCoincide ? stored?.email : undefined),
+            role: dbProfile?.role || (storedCoincide ? stored?.role : undefined),
+            moderation_status: dbProfile?.moderation_status ?? (storedCoincide ? stored?.moderation_status : undefined),
+            org_name: nombreEntidad,
+            organization: nombreEntidad,
+            profile_type: resolvedProfileType,
+          };
+          saveStoredAuthUser(updatedUser);
+          window.dispatchEvent(new CustomEvent(EVENTO_AUTH_CHANGED, { detail: updatedUser }));
+
+          setOrgData({
+            nombre: nombreEntidad,
+            tipo: dbProfile?.community_type || (resolvedProfileType === 'liderazgo' ? 'Comunidad' : 'Organización'),
+            nit: dbProfile?.document_number || (resolvedProfileType === 'liderazgo' ? 'Comunidad' : 'NIT no especificado'),
+            dir: [dbProfile?.city, dbProfile?.department].filter(Boolean).join(', ') || 'Dirección no especificada',
+            contacto: {
+              tel: dbProfile?.phone || dbProfile?.phone_number || activeUser.email || '',
+              wa: Boolean(dbProfile?.whatsapp || dbProfile?.phone),
+              correo: dbProfile?.email || activeUser.email || '',
+            },
+            enlace: dbProfile?.phone || 'Contacto principal',
+            directorio: true,
+            directorioDesde: dbProfile?.created_at ? new Date(dbProfile.created_at).toLocaleDateString('es-CO') : '',
+            web: '',
+            verificacion: dbProfile?.is_verified ? 'verificada' : 'revision',
+            canalesRevisados: true,
+          });
+        } else if (!esStaffAprobado && !esModoDemo) {
+          // Solo redirigir a Mi actividad cuando el usuario NO es comunidad, NO es organización y NO es staff
+          window.history.replaceState(null, '', '/mi-actividad');
+          window.dispatchEvent(new PopStateEvent('popstate'));
+          return;
         }
 
         const dbCommitments = await fetchOrgCommitments(dbOrg?.id, activeUser.id);
@@ -2222,7 +2351,7 @@ const Panel: React.FC<{ authUser?: any }> = ({ authUser }) => {
   return (
     <Shell
       seccion="panel"
-      panelNombre={nombrePanel()}
+      panelNombre={tituloPanelActual}
       cuenta={CUENTA}
       authUser={usuarioEfectivo}
       pendientes={pendientes}
@@ -2243,7 +2372,7 @@ const Panel: React.FC<{ authUser?: any }> = ({ authUser }) => {
       <div className="flex h-full min-h-0 flex-col">
         <header className="flex flex-none flex-wrap items-center gap-3 border-b border-rd-line px-4 py-3 sm:px-6 lg:px-8">
           <h1 className="font-rd m-0 text-rd-22 leading-tight font-semibold tracking-rd-titulo text-rd-ink">
-            {nombrePanel() === 'Mi comunidad' ? t('dashboardCommunityTitle') : t('dashboardTitle')}
+            {tituloPanelActual === 'Mi comunidad' ? t('dashboardCommunityTitle') : t('dashboardTitle')}
           </h1>
           <span className="ml-auto flex items-center gap-2">
             <span className="hidden items-center gap-2 lg:flex">
@@ -2259,7 +2388,7 @@ const Panel: React.FC<{ authUser?: any }> = ({ authUser }) => {
             <BotonMenu onClick={() => setCajon(true)} abierto={cajon} />
           </span>
         </header>
-        <PestanasPanel pestanas={pestanas} actual={actual} onCambiar={cambiarTab} nombrePanel={nombrePanel()} />
+        <PestanasPanel pestanas={pestanas} actual={actual} onCambiar={cambiarTab} nombrePanel={tituloPanelActual} />
         <main id={`panel-${actual}`} role="tabpanel" aria-labelledby={`pestana-${actual}`} className="min-h-0 flex-1 overflow-y-auto overscroll-contain touch-pan-y [-webkit-overflow-scrolling:touch] bg-rd-surface px-4 pt-4 pb-24 sm:px-6 lg:px-8 lg:pb-6">
           <div className="grid grid-cols-4 gap-x-4 gap-y-4 sm:grid-cols-8 lg:grid-cols-12 lg:gap-x-6">
             {actual === 'resumen' && <Resumen modulos={modulos} datos={datos} pasosOcultos={pasosOcultos} onOcultarPasos={() => setPasosOcultos(true)} onAccion={accion} />}

@@ -18,6 +18,173 @@ export function guardarEntidad(perfil: PerfilCuenta): void {
   }
 }
 
+export type TipoCuentaResuelta = 'liderazgo' | 'organizacion' | 'persona';
+
+export interface CuentaResueltaInput {
+  profile?: {
+    role?: string | null;
+    profile_type?: string | null;
+    community_type?: string | null;
+    moderator_community_collective?: string | null;
+    organization?: string | null;
+    full_name?: string | null;
+  } | null;
+  org?: {
+    org_name?: string | null;
+    name?: string | null;
+    organization_type?: string | null;
+  } | null;
+  userMetadata?: Record<string, any> | null;
+  fallbackProfileType?: string | null;
+}
+
+const CLAVE_VERIFICACION = 'rd-verificacion';
+
+export function limpiarEntidad(): void {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    localStorage.removeItem(CLAVE);
+    localStorage.removeItem(CLAVE_VERIFICACION);
+  } catch {
+    /* sin almacenamiento */
+  }
+}
+
+function normalizarTextoTipo(valor?: string | null): string {
+  return (valor ?? '')
+    .toString()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim();
+}
+
+const TOKENS_TIPO_COMUNIDAD = [
+  'comun',
+  'junta',
+  'barrio',
+  'vereda',
+  'corregimiento',
+  'cabildo',
+  'resguardo',
+  'asentamiento',
+  'sector afectado',
+  'albergue',
+  'lider',
+];
+
+/**
+ * Determina si un `organization_type` o etiqueta de entidad corresponde a una Comunidad / Liderazgo.
+ * Incluye los 5 valores oficiales de `TIPOS_COM` y variantes legacy (`junta_vecinal`, `JAC ...`).
+ */
+export function esTipoComunidad(orgType?: string | null): boolean {
+  const norm = normalizarTextoTipo(orgType);
+  if (!norm) return false;
+  if (norm === 'jac' || norm.startsWith('jac ')) return true;
+  return TOKENS_TIPO_COMUNIDAD.some((token) => norm.includes(token));
+}
+
+function clasificarMetadataOFallback(
+  userMetadata?: Record<string, any> | null,
+  fallbackProfileType?: string | null
+): TipoCuentaResuelta {
+  const metaRole = normalizarTextoTipo(userMetadata?.role);
+  const metaProf = normalizarTextoTipo(userMetadata?.profile_type || userMetadata?.profileType);
+  const metaComType = normalizarTextoTipo(userMetadata?.community_type);
+  const metaOrgType = normalizarTextoTipo(userMetadata?.organization_type);
+  const fb = normalizarTextoTipo(fallbackProfileType);
+
+  if (
+    metaRole === 'lider' ||
+    metaRole === 'liderazgo' ||
+    metaRole === 'comunidad' ||
+    metaProf === 'liderazgo' ||
+    metaProf === 'lider' ||
+    metaProf === 'comunidad' ||
+    metaProf === 'junta_vecinal' ||
+    Boolean(metaComType) ||
+    esTipoComunidad(metaOrgType) ||
+    fb === 'liderazgo' ||
+    fb === 'lider' ||
+    fb === 'comunidad'
+  ) {
+    return 'liderazgo';
+  }
+
+  if (
+    metaRole === 'entidad_profesional' ||
+    metaRole === 'organizacion' ||
+    metaProf === 'organizacion' ||
+    metaProf === 'entidad_profesional' ||
+    fb === 'organizacion' ||
+    fb === 'entidad_profesional'
+  ) {
+    return 'organizacion';
+  }
+
+  return 'persona';
+}
+
+/**
+ * Fuente única de verdad para resolver el tipo de cuenta de un usuario.
+ * Prioriza datos reales de BD (`profile` y `org`) y solo cae a `userMetadata` / `fallbackProfileType`
+ * cuando `profile` aún no fue cargado (`null`/`undefined`).
+ */
+export function resolverTipoCuenta(input: CuentaResueltaInput): TipoCuentaResuelta {
+  const { profile, org, userMetadata, fallbackProfileType } = input;
+
+  if (profile) {
+    const pRole = normalizarTextoTipo(profile.role);
+    const pType = normalizarTextoTipo(profile.profile_type);
+    const pComType = normalizarTextoTipo(profile.community_type);
+
+    if (
+      pRole === 'lider' ||
+      pRole === 'liderazgo' ||
+      pRole === 'comunidad' ||
+      pType === 'liderazgo' ||
+      pType === 'lider' ||
+      pType === 'comunidad' ||
+      pType === 'junta_vecinal' ||
+      Boolean(pComType)
+    ) {
+      return 'liderazgo';
+    }
+  }
+
+  if (org) {
+    return esTipoComunidad(org.organization_type) ? 'liderazgo' : 'organizacion';
+  }
+
+  if (profile) {
+    const pRole = normalizarTextoTipo(profile.role);
+    const pType = normalizarTextoTipo(profile.profile_type);
+
+    if (
+      pRole === 'entidad_profesional' ||
+      pRole === 'organizacion' ||
+      pType === 'organizacion' ||
+      pType === 'entidad_profesional'
+    ) {
+      return 'organizacion';
+    }
+
+    return 'persona';
+  }
+
+  return clasificarMetadataOFallback(userMetadata, fallbackProfileType);
+}
+
+export function tieneAccesoPanelEntidad(input: CuentaResueltaInput): boolean {
+  return resolverTipoCuenta(input) !== 'persona';
+}
+
+export function perfilCuentaDesdeTipo(tipo: TipoCuentaResuelta): Exclude<PerfilCuenta, 'rapida'> {
+  if (tipo === 'liderazgo') return 'liderazgo';
+  if (tipo === 'organizacion') return 'organizacion';
+  return 'individual';
+}
+
 export function entidadGuardada(search = '', guardado: string | null = null): Exclude<PerfilCuenta, 'rapida'> {
   const forzada = new URLSearchParams(search).get('entidad');
   if (forzada === 'comunidad' || forzada === 'liderazgo') return 'liderazgo';
@@ -39,8 +206,6 @@ export function entidadActual(): Exclude<PerfilCuenta, 'rapida'> {
 export function nombrePanel(perfil: Exclude<PerfilCuenta, 'rapida'> = entidadActual()): string {
   return PERFILES.find((p) => p.id === perfil)?.panel ?? 'Mi organización';
 }
-
-const CLAVE_VERIFICACION = 'rd-verificacion';
 
 export type EstadoVerificacionCuenta = 'sin' | 'revision' | 'verificada' | 'rechazada';
 

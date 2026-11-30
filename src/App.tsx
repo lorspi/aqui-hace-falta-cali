@@ -64,7 +64,7 @@ import { ALL_COLOMBIA_ID, findCityById, findDepartmentById, getCityDisplayName, 
 import { useTranslation } from "./i18n/LanguageContext";
 import { DevEnvironmentBanner } from "./components/DevEnvironmentBanner";
 import { clearAdminSession, getPanelAccessRole, getStoredAuthUser, saveStoredAuthUser, clearStoredAuthUser, isUserLoggedIn, EVENTO_AUTH_CHANGED } from "./utils/session";
-import { guardarEntidad } from "./utils/cuenta";
+import { guardarEntidad, resolverTipoCuenta, perfilCuentaDesdeTipo } from "./utils/cuenta";
 import { guardarAccionPendiente, obtenerAccionPendiente, limpiarAccionPendiente } from "./utils/pendingAction";
 import { DialogoAuthRapido } from "./components/ui/DialogoAuthRapido";
 
@@ -247,7 +247,8 @@ export default function App() {
       }
 
       if (session?.user) {
-        const local = getStoredAuthUser();
+        const stored = getStoredAuthUser();
+        const local = stored?.id === session.user.id ? stored : null;
         const metaName = session.user.user_metadata?.full_name || session.user.user_metadata?.name || session.user.email?.split('@')[0] || 'Usuario';
         const userObj = {
           id: session.user.id,
@@ -273,13 +274,19 @@ export default function App() {
             clearAdminSession();
           }
 
-          if (orgData) {
-            const org = Array.isArray(orgData) ? orgData[0] : orgData;
-            const orgType = (org?.organization_type || '').toLowerCase();
-            const profType = (profileData?.profile_type || userObj.profile_type || '').toLowerCase();
-            const isCom = orgType.includes('comun') || orgType.includes('junta') || profType.includes('lider') || profType.includes('comun');
-            const resolvedProfileType = isCom ? 'liderazgo' : 'organizacion';
-            const resolvedOrgName = org?.org_name || org?.name || profileData?.organization || userObj.org_name;
+          const org = Array.isArray(orgData) ? orgData[0] : orgData;
+          if (profileData || org) {
+            const resolvedProfileType = resolverTipoCuenta({
+              profile: profileData,
+              org,
+              userMetadata: session.user.user_metadata,
+            });
+            const resolvedOrgName =
+              org?.org_name ||
+              org?.name ||
+              profileData?.moderator_community_collective ||
+              profileData?.organization ||
+              userObj.org_name;
 
             const fullUser = {
               ...userObj,
@@ -292,19 +299,8 @@ export default function App() {
             };
             setAuthUser(fullUser);
             saveStoredAuthUser(fullUser);
-            guardarEntidad(resolvedProfileType);
+            guardarEntidad(perfilCuentaDesdeTipo(resolvedProfileType));
             window.dispatchEvent(new CustomEvent(EVENTO_AUTH_CHANGED, { detail: fullUser }));
-          } else if (profileData) {
-            const syncedUser = {
-              ...userObj,
-              name: profileData.full_name || userObj.name,
-              role: profileData.role || userObj.role,
-              moderation_status: profileData.moderation_status,
-              profile_type: profileData.profile_type || userObj.profile_type,
-            };
-            setAuthUser(syncedUser);
-            saveStoredAuthUser(syncedUser);
-            window.dispatchEvent(new CustomEvent(EVENTO_AUTH_CHANGED, { detail: syncedUser }));
           }
         } catch {}
       } else if (event === 'SIGNED_OUT') {
@@ -481,7 +477,7 @@ function MainApp({ authUser: propAuthUser, setAuthUser: propSetAuthUser, onOpenL
       try {
         let [profile, orgData] = await Promise.all([
           fetchUserProfile(sessionUser.id),
-          fetchOrganizationByUserId(sessionUser.id)
+          fetchOrganizationByUserId(sessionUser.id, sessionUser.email)
         ]);
         if (Array.isArray(orgData)) {
           orgData = orgData[0];
@@ -489,13 +485,19 @@ function MainApp({ authUser: propAuthUser, setAuthUser: propSetAuthUser, onOpenL
         if (profile || orgData) {
           if (profile) setUserProfile(profile);
           const dbName = profile?.full_name || profile?.name || local?.name || metaName;
-          const resolvedOrgName = orgData?.org_name || orgData?.name || profile?.organization || local?.org_name || sessionUser.user_metadata?.org_name || sessionUser.user_metadata?.organization;
-          const orgType = (orgData?.organization_type || '').toLowerCase();
-          const profType = (profile?.profile_type || sessionUser.user_metadata?.profile_type || sessionUser.user_metadata?.profileType || '').toLowerCase();
-          const isCom = orgType.includes('comun') || orgType.includes('junta') || profType.includes('lider') || profType.includes('comun');
-          const resolvedProfileType = orgData
-            ? (isCom ? 'liderazgo' : 'organizacion')
-            : (profile?.profile_type || sessionUser.user_metadata?.profile_type || sessionUser.user_metadata?.profileType);
+          const resolvedProfileType = resolverTipoCuenta({
+            profile,
+            org: orgData,
+            userMetadata: sessionUser.user_metadata,
+          });
+          const resolvedOrgName =
+            orgData?.org_name ||
+            orgData?.name ||
+            profile?.moderator_community_collective ||
+            profile?.organization ||
+            local?.org_name ||
+            sessionUser.user_metadata?.org_name ||
+            sessionUser.user_metadata?.organization;
 
           const updatedUserObj = {
             id: sessionUser.id,
@@ -530,9 +532,7 @@ function MainApp({ authUser: propAuthUser, setAuthUser: propSetAuthUser, onOpenL
           setAuthUser(updatedUserObj);
           saveStoredAuthUser(updatedUserObj);
           window.dispatchEvent(new CustomEvent(EVENTO_AUTH_CHANGED, { detail: updatedUserObj }));
-          if (resolvedProfileType === 'organizacion' || resolvedProfileType === 'liderazgo') {
-            guardarEntidad(resolvedProfileType);
-          }
+          guardarEntidad(perfilCuentaDesdeTipo(resolvedProfileType));
         }
 
       } catch (err) {

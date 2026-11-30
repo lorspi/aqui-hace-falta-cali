@@ -18,7 +18,7 @@ import { AvisosProvider } from '../../components/ui/AvisoCorto';
 import { iconoDe } from '../../components/ui/Recursos';
 import type { RecursoPedido } from '../../types/panel';
 import type { DatosPublicacionGestion } from '../panel/dialogos';
-import { publicacionSaleVerificada } from '../../utils/cuenta';
+import { publicacionSaleVerificada, resolverTipoCuenta } from '../../utils/cuenta';
 import { useFlujo } from './useFlujo';
 import { useTranslation } from '../../i18n/LanguageContext';
 
@@ -105,14 +105,26 @@ export const Pedir: React.FC<PedirProps> = ({ onClose, onSuccess, isModal = fals
     }
     const [profile, org] = await Promise.all([
       fetchUserProfile(user.id),
-      fetchOrganizationByUserId(user.id)
+      fetchOrganizationByUserId(user.id, user.email)
     ]);
 
     const localUser = getStoredAuthUser();
-    const activeOrgName = org?.org_name || org?.name || authUser?.org_name || localUser?.org_name;
-    const isOrgOrCom = Boolean(activeOrgName && activeOrgName.trim());
-    const orgType = (org?.organization_type || '').toLowerCase();
-    const isCom = orgType.includes('comun') || orgType.includes('junta') || authUser?.profile_type === 'liderazgo' || localUser?.profile_type === 'liderazgo' || profile?.profile_type === 'liderazgo' || profile?.profile_type === 'comunidad';
+    const tipoCuenta = resolverTipoCuenta({
+      profile,
+      org,
+      userMetadata: user.user_metadata,
+      fallbackProfileType: authUser?.profile_type || localUser?.profile_type,
+    });
+    const isCom = tipoCuenta === 'liderazgo';
+    const isOrgOrCom = tipoCuenta === 'liderazgo' || tipoCuenta === 'organizacion';
+    const activeOrgName =
+      org?.org_name ||
+      org?.name ||
+      profile?.moderator_community_collective ||
+      authUser?.org_name ||
+      localUser?.org_name ||
+      (isOrgOrCom ? profile?.full_name : '') ||
+      '';
     const requesterType = isOrgOrCom ? (isCom ? 'COMUNIDAD' : 'ORGANIZACION') : 'PERSONA';
 
     const metas = calcularMetas(estado.sel, estado.grupo, estado.dias);
